@@ -628,6 +628,15 @@ describe('netsuite.netsuiteQuery', () => {
     )
   })
 
+  it("should warn when NetSuite's limit of 100,000 rows is lower than the limit it was given", async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeQueryClient(makeRows(100500))
+
+    await netsuite.netsuiteQuery('SELECT id FROM customer', config, { limit: 200000, createClient })
+
+    assert.equal(warn.mock.callCount(), 1)
+  })
+
   it('should send the query as JSON, line breaks, tabs, quotes and all', async () => {
     const { calls, createClient } = fakeQueryClient([])
     const query = 'SELECT id\n\tFROM customer\r\nWHERE name = \'A "B"\''

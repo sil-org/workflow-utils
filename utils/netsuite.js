@@ -447,7 +447,8 @@ const netsuiteQuery = async (
     hasMore = page.data.hasMore
     offset += pageSize
   }
-  if (limit === undefined && hasMore && rows.length >= MAX_QUERY_ROWS) {
+  // Not when the caller's own limit is what stopped it.
+  if ((limit === undefined || limit > MAX_QUERY_ROWS) && hasMore && rows.length >= MAX_QUERY_ROWS) {
     console.warn(`SuiteQL query stopped at NetSuite's limit of ${MAX_QUERY_ROWS} rows, leaving out the rest`)
   }
   // The last page can go past the limit.
