@@ -154,6 +154,41 @@ const options = { method: 'POST', path: '/record/v1/advIntercompanyJournalEntry'
 /** @type {NetsuiteOptions} */
 const config = { consumer_key: '', consumer_secret_key: '', token: '', token_secret: '', realm: '' }
 
+/**
+ * A response from the NetSuite API client.
+ *
+ * @param {number} statusCode
+ * @param {any} [data]
+ * @param {Record<string, string>} [headers]
+ */
+const response = (statusCode, data = null, headers = {}) => /** @type {any} */ ({ statusCode, data, headers })
+
+/**
+ * A fake client whose request() returns each of `outcomes` in turn, or throws it if it's an Error, recording what
+ * it was sent.
+ *
+ * @param {...any} outcomes
+ */
+const fakeClientReturning = (...outcomes) => {
+  /** @type {any[]} */
+  const sent = []
+  const request = async (/** @type {any} */ requestOptions) => {
+    sent.push(requestOptions)
+    const outcome = outcomes[sent.length - 1]
+    if (outcome === undefined) {
+      throw new assert.AssertionError({ message: `Unexpected request ${sent.length}` })
+    }
+    if (outcome instanceof Error) {
+      throw outcome
+    }
+    return outcome
+  }
+  return { sent, createClient: () => ({ request }) }
+}
+
+/** Skip the wait before a retry. */
+const noWait = async (/** @type {number} */ _ms) => {}
+
 describe('netsuite.netsuiteRequest', () => {
   it('should return the response data and headers on success', async () => {
     const location =
@@ -217,17 +252,19 @@ describe('netsuite.netsuiteRequest', () => {
   })
 
   it("should ask the client for error responses, so NetSuite's details aren't lost", async () => {
-    let sentOptions
-    const fakeClient = {
-      request: async (/** @type {any} */ requestOptions) => {
-        sentOptions = requestOptions
-        return { statusCode: 204, data: null, headers: {} }
-      },
-    }
+    const { sent, createClient } = fakeClientReturning(response(204))
 
-    await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
+    await netsuite.netsuiteRequest(options, config, { createClient })
 
-    assert.deepEqual(sentOptions, { ...options, overrides: { throwHttpErrors: false } })
+    assert.equal(sent[0].overrides.throwHttpErrors, false)
+  })
+
+  it("should turn off the client's own retries, which would resend the same signature", async () => {
+    const { sent, createClient } = fakeClientReturning(response(204))
+
+    await netsuite.netsuiteRequest(options, config, { createClient })
+
+    assert.deepEqual(sent[0].overrides.retry, { limit: 0 })
   })
 
   it("should log NetSuite's whole error response", async (t) => {
@@ -270,6 +307,158 @@ describe('netsuite.netsuiteRequest', () => {
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
     })
+  })
+})
+
+describe('netsuite.netsuiteRequest, after a temporary failure', () => {
+  /** @type {NetsuiteRequestOptions} */
+  const lookup = { method: 'GET', path: '/record/v1/account/eid:1000' }
+
+  const recordPath = '/record/v1/advIntercompanyJournalEntry'
+  /** @type {NetsuiteRequestOptions} */
+  const create = { method: 'POST', path: recordPath, body: JSON.stringify({ externalId: 'T-1' }) }
+
+  const duplicate = response(400, {
+    'o:errorDetails': [
+      { detail: 'Error while accessing a resource. This record already exists.', 'o:errorCode': 'USER_ERROR' },
+    ],
+  })
+  const location = 'https://example.suitetalk.api.netsuite.com/services/rest/record/v1/advintercompanyjournalentry/123'
+  const existingRecord = response(200, { id: '123', links: [{ rel: 'self', href: location }] })
+
+  it('should try again after a 429', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { sent, createClient } = fakeClientReturning(response(429), response(200, { id: '1' }))
+
+    const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result.data, { id: '1' })
+    assert.equal(sent.length, 2)
+  })
+
+  it('should try again after a 5xx', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { sent, createClient } = fakeClientReturning(response(503), response(200, { id: '1' }))
+
+    const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result.data, { id: '1' })
+    assert.equal(sent.length, 2)
+  })
+
+  it('should try again when the connection is lost', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const lostConnection = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+    const { sent, createClient } = fakeClientReturning(lostConnection, response(200, { id: '1' }))
+
+    const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result.data, { id: '1' })
+    assert.equal(sent.length, 2)
+  })
+
+  it('should give up after 4 tries, saying how many it made', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { sent, createClient } = fakeClientReturning(response(503), response(503), response(503), response(503))
+
+    const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result, { error: 'Failed to execute NetSuite request after 4 tries: HTTP 503' })
+    assert.equal(sent.length, 4)
+  })
+
+  it('should wait longer before each retry', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(503), response(503), response(503), response(503))
+    const wait = t.mock.fn(noWait)
+
+    await netsuite.netsuiteRequest(lookup, config, { createClient, wait })
+
+    assert.deepEqual(
+      wait.mock.calls.map((call) => call.arguments[0]),
+      [1000, 2000, 4000],
+    )
+  })
+
+  it("should wait as long as NetSuite's Retry-After header asks", async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeClientReturning(response(429, null, { 'retry-after': '7' }), response(200))
+    const wait = t.mock.fn(noWait)
+
+    await netsuite.netsuiteRequest(lookup, config, { createClient, wait })
+
+    assert.deepEqual(wait.mock.calls[0].arguments, [7000])
+  })
+
+  it('should not try again after an error that another try would get too', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const { sent, createClient } = fakeClientReturning(response(404))
+
+    await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
+
+    assert.equal(sent.length, 1)
+  })
+
+  it('should not try a create again without an external ID, which could make a second record', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const { sent, createClient } = fakeClientReturning(response(503))
+
+    await netsuite.netsuiteRequest({ ...create, body: '{}' }, config, { createClient, wait: noWait })
+
+    assert.equal(sent.length, 1)
+  })
+
+  it('should try a create again with an external ID', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { sent, createClient } = fakeClientReturning(response(503), response(204, null, { location }))
+
+    const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result, { data: null, headers: { location } })
+    assert.equal(sent.length, 2)
+  })
+
+  it('should return the record an earlier try created, when the retry fails as a duplicate', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(503), duplicate, existingRecord)
+
+    const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result, { data: null, headers: { location } })
+  })
+
+  it('should find that record by its external ID', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { sent, createClient } = fakeClientReturning(response(503), duplicate, existingRecord)
+
+    await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
+
+    assert.deepEqual([sent[2].method, sent[2].path], ['GET', `${recordPath}/eid:T-1`])
+  })
+
+  it('should report a duplicate as an error when only 429s came before it', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { sent, createClient } = fakeClientReturning(response(429), duplicate)
+
+    const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
+
+    assert.match(result.error, /This record already exists/)
+    assert.equal(sent.length, 2)
+  })
+
+  it("should report the duplicate when the record can't be found", async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(503), duplicate, response(404))
+
+    const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
+
+    assert.match(result.error, /This record already exists/)
   })
 })
 
@@ -397,9 +586,9 @@ describe('netsuite.netsuiteQuery', () => {
       },
     })
 
-    await assert.rejects(netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient }), {
+    await assert.rejects(netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient, wait: noWait }), {
       message:
-        "Failed to execute SuiteQL query: NetSuite's response wasn't JSON, e.g. an outage page" +
+        "Failed to execute SuiteQL query after 4 tries: NetSuite's response wasn't JSON, e.g. an outage page" +
         " (Unexpected token '<')",
     })
   })
@@ -425,8 +614,21 @@ describe('netsuite.netsuiteQuery', () => {
       method: 'POST',
       path: 'query/v1/suiteql?limit=1000&offset=0',
       body: JSON.stringify({ q: query }),
-      overrides: { throwHttpErrors: false },
+      overrides: { throwHttpErrors: false, retry: { limit: 0 } },
     })
+  })
+
+  it('should fetch a page again after a temporary failure', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { sent, createClient } = fakeClientReturning(
+      response(503),
+      response(200, { items: [{ id: 1 }], hasMore: false }),
+    )
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient, wait: noWait })
+
+    assert.deepEqual(rows, [{ id: 1 }])
+    assert.equal(sent.length, 2)
   })
 
   it("should throw with NetSuite's error details when the query fails", async (t) => {
