@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { inspect } from 'node:util'
 import { NetsuiteApiClient } from 'netsuite-api-client'
 
@@ -156,6 +157,33 @@ export function sqlString(value) {
 /** The most rows NetSuite returns in one page of a SuiteQL query. */
 const MAX_PAGE_SIZE = 1000
 
+/** How long to wait before each retry after a temporary failure, so a request gets up to 4 tries in all. */
+const RETRY_DELAYS_MS = [1000, 2000, 4000]
+
+/** The longest wait a `Retry-After` header can ask for. */
+const MAX_RETRY_AFTER_MS = 30000
+
+/** The error codes of a request that couldn't reach NetSuite or lost its connection: those got retries by default. */
+const NETWORK_ERROR_CODES = [
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EADDRINUSE',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+]
+
+/** A path that creates a record, e.g. `/record/v1/customer`, which a record's external ID can be added to. */
+const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
+
+/**
+ * One try at a request: NetSuite's response, or the error the client threw.
+ *
+ * @typedef {{ response?: import('netsuite-api-client').NetsuiteResponse, error?: any }} Try
+ */
+
 /**
  * @typedef {object} NetsuiteRequestResult
  * @property {any} [data] - The parsed response body, if there was one.
@@ -165,40 +193,194 @@ const MAX_PAGE_SIZE = 1000
  */
 
 /**
- * Send one request to the NetSuite REST API, returning a failure as `{ error }` instead of throwing. Unlike `request`,
+ * Send a request to the NetSuite REST API, returning a failure as `{ error }` instead of throwing. Unlike `request`,
  * a failure keeps NetSuite's error codes and the field each error is about.
+ *
+ * After a temporary failure (a 429 or 5xx response, a lost connection, or an outage page), it tries again, up to 4
+ * tries in all. It retries a create (a POST to a record type) only if the record has an `externalId`, as NetSuite
+ * won't create a second record with the same one. If a create's first try made the record though it seemed to fail,
+ * the retry fails as a duplicate, so it then finds the record by its external ID and returns it as created.
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [createClient]
+ * @param {object} [requestOptions]
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [requestOptions.createClient]
+ * @param {(ms: number) => Promise<unknown>} [requestOptions.wait] - Waits before a retry (for tests).
  * @returns {Promise<NetsuiteRequestResult>}
  */
-const netsuiteRequest = async (options, netsuiteConfig, createClient = (config) => new NetsuiteApiClient(config)) => {
-  try {
-    const client = createClient(netsuiteConfig)
-    // Have the client return error responses instead of throwing: its error keeps only the first message, not
-    // NetSuite's error codes and paths.
-    const response = await client.request({
-      ...options,
-      overrides: { throwHttpErrors: false, ...options.overrides },
-    })
-    if (response.statusCode >= 400) {
-      console.error('NetSuite API Error:', response.statusCode, JSON.stringify(response.data))
-      return { error: `Failed to execute NetSuite request: ${describeNetsuiteError(response)}` }
+const netsuiteRequest = async (
+  options,
+  netsuiteConfig,
+  { createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
+) => {
+  const client = createClient(netsuiteConfig)
+  const isCreate = options.method?.toUpperCase() === 'POST' && RECORD_CREATE_PATH.test(options.path ?? '')
+  const externalId = isCreate ? externalIdOf(options.body) : undefined
+  // Other POSTs could create something twice, e.g. a create with no external ID.
+  const canRetry = options.method?.toUpperCase() !== 'POST' || externalId !== undefined
+  const tries = canRetry ? await sendWithRetries(client, options, wait) : [await sendOnce(client, options)]
+
+  // A 429 means NetSuite didn't process the request, but after any other failure it may have.
+  const mayHaveCreated = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
+  if (externalId !== undefined && mayHaveCreated && tries.at(-1).response?.statusCode === 400) {
+    const location = await findRecordByExternalId(client, options.path, externalId, wait)
+    if (location) {
+      console.warn(`NetSuite created the record on an earlier try that seemed to fail: ${location}`)
+      return { data: null, headers: { location } }
     }
-    logNetsuiteWarnings(response.headers)
-    return { data: response.data, headers: response.headers }
-  } catch (error) {
-    const message = describeRequestFailure(error)
-    console.error('NetSuite API Error:', message)
-    return { error: `Failed to execute NetSuite request: ${message}` }
+  }
+  return toRequestResult(tries)
+}
+
+/**
+ * Read the external ID a create gives its new record, if any.
+ *
+ * @param {string} [body]
+ * @returns {string | undefined}
+ */
+const externalIdOf = (body) => {
+  try {
+    return JSON.parse(body ?? '{}')?.externalId ?? undefined
+  } catch {
+    return undefined
   }
 }
 
 /**
+ * Find a record by its external ID.
+ *
+ * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {string} recordPath - E.g. `/record/v1/customer`.
+ * @param {string} externalId
+ * @param {(ms: number) => Promise<unknown>} wait
+ * @returns {Promise<string | undefined>} The record's URL, as a create's `location` header gives it, if it exists.
+ */
+const findRecordByExternalId = async (client, recordPath, externalId, wait) => {
+  const path = `${recordPath}/eid:${encodeURIComponent(externalId)}`
+  const { response } = (await sendWithRetries(client, { method: 'GET', path }, wait)).at(-1)
+  if (response?.statusCode !== 200) {
+    return undefined
+  }
+  const selfLink = response.data?.links?.find((/** @type {any} */ link) => link.rel === 'self')
+  return selfLink?.href ?? `${recordPath}/${response.data?.id}`
+}
+
+/**
+ * Turn the last try at a request into its result, logging a failure.
+ *
+ * @param {Try[]} tries
+ * @returns {NetsuiteRequestResult}
+ */
+const toRequestResult = (tries) => {
+  const { response, error } = tries.at(-1)
+  const failed = `Failed to execute NetSuite request${afterTries(tries)}`
+  if (!response) {
+    const message = describeRequestFailure(error)
+    console.error('NetSuite API Error:', message)
+    return { error: `${failed}: ${message}` }
+  }
+  if (response.statusCode >= 400) {
+    console.error('NetSuite API Error:', response.statusCode, JSON.stringify(response.data))
+    return { error: `${failed}: ${describeNetsuiteError(response)}` }
+  }
+  logNetsuiteWarnings(response.headers)
+  return { data: response.data, headers: response.headers }
+}
+
+/**
+ * Send a request, and try again after a temporary failure, up to 4 tries in all.
+ *
+ * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Options} options
+ * @param {(ms: number) => Promise<unknown>} wait
+ * @returns {Promise<Try[]>} Every try, in order.
+ */
+const sendWithRetries = async (client, options, wait) => {
+  const tries = [await sendOnce(client, options)]
+  for (const delayMs of RETRY_DELAYS_MS) {
+    const lastTry = tries.at(-1)
+    if (!isTemporaryFailure(lastTry)) {
+      break
+    }
+    const waitMs = retryAfterMs(lastTry.response) ?? delayMs
+    console.warn(`NetSuite request failed (${describeTry(lastTry)}), so trying again in ${waitMs / 1000}s`)
+    await wait(waitMs)
+    tries.push(await sendOnce(client, options))
+  }
+  return tries
+}
+
+/**
+ * Send a request once.
+ *
+ * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Options} options
+ * @returns {Promise<Try>}
+ */
+const sendOnce = async (client, options) => {
+  try {
+    const response = await client.request({
+      ...options,
+      overrides: {
+        // Return error responses instead of throwing: the client's error keeps only the first message, not
+        // NetSuite's error codes and paths.
+        throwHttpErrors: false,
+        // got's own retries would resend the same OAuth signature, which NetSuite accepts only once. A new call
+        // to client.request() signs the request anew.
+        retry: { limit: 0 },
+        ...options.overrides,
+      },
+    })
+    return { response }
+  } catch (error) {
+    return { error }
+  }
+}
+
+/**
+ * Whether a try failed in a way that another try may not: NetSuite is busy or down, or couldn't be reached.
+ *
+ * @param {Try} lastTry
+ */
+const isTemporaryFailure = ({ response, error }) => {
+  if (response) {
+    return response.statusCode === 429 || response.statusCode >= 500
+  }
+  // An outage page isn't JSON, so the client fails to parse it.
+  return error instanceof SyntaxError || NETWORK_ERROR_CODES.includes(error?.code)
+}
+
+/**
+ * Read how long NetSuite asks to wait before a retry, if it says, in its `Retry-After` header.
+ *
+ * @param {import('netsuite-api-client').NetsuiteResponse} [response]
+ * @returns {number | undefined} The wait in milliseconds.
+ */
+const retryAfterMs = (response) => {
+  const header = String(response?.headers?.['retry-after'] ?? '')
+  // Only a number of seconds: the header's other form, a date, gets the usual wait.
+  return /^\d+$/.test(header) ? Math.min(Number(header) * 1000, MAX_RETRY_AFTER_MS) : undefined
+}
+
+/**
+ * Say, in an error message, how many tries a request had, if more than one.
+ *
+ * @param {Try[]} tries
+ */
+const afterTries = (tries) => (tries.length > 1 ? ` after ${tries.length} tries` : '')
+
+/**
+ * Describe how a try failed.
+ *
+ * @param {Try} failedTry
+ */
+const describeTry = ({ response, error }) =>
+  response ? describeNetsuiteError(response) : describeRequestFailure(error)
+
+/**
  * Run a SuiteQL query, fetching page after page until NetSuite has no more rows, or a limit is reached. Throws if the
  * query fails, since a caller can't carry on without its rows. Unlike `queryRecords`, the error keeps NetSuite's
- * details, and the query is sent as it is.
+ * details, and the query is sent as it is. Like `netsuiteRequest`, it tries a page again after a temporary failure.
  *
  * @param {string} query - E.g. `SELECT id FROM customer WHERE isinactive = 'F'`. Use `sqlString` for values in it.
  * @param {Config} netsuiteConfig
@@ -207,12 +389,13 @@ const netsuiteRequest = async (options, netsuiteConfig, createClient = (config) 
  * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
  *   fetched.
  * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [options.createClient]
+ * @param {(ms: number) => Promise<unknown>} [options.wait] - Waits before a retry (for tests).
  * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
  */
 const netsuiteQuery = async (
   query,
   netsuiteConfig,
-  { maxRecords = 10000, timeoutSeconds, createClient = (config) => new NetsuiteApiClient(config) } = {},
+  { maxRecords = 10000, timeoutSeconds, createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
 ) => {
   const pageSize = Math.min(MAX_PAGE_SIZE, maxRecords)
   const start = Date.now()
@@ -228,7 +411,7 @@ const netsuiteQuery = async (
       console.warn(`SuiteQL query stopped after ${timeoutSeconds}s with ${rows.length} row(s)`)
       break
     }
-    const page = await fetchSuiteqlPage(client, query, pageSize, offset)
+    const page = await fetchSuiteqlPage(client, query, pageSize, offset, wait)
     rows = rows.concat(page.items)
     hasMore = page.hasMore
     offset += pageSize
@@ -250,25 +433,29 @@ const netsuiteQuery = async (
  * @param {string} query
  * @param {number} limit
  * @param {number} offset
+ * @param {(ms: number) => Promise<unknown>} wait
  * @returns {Promise<{ items: any[], hasMore: boolean }>}
  */
-const fetchSuiteqlPage = async (client, query, limit, offset) => {
-  let response
-  try {
-    response = await client.request({
+const fetchSuiteqlPage = async (client, query, limit, offset, wait) => {
+  const tries = await sendWithRetries(
+    client,
+    {
       method: 'POST',
       path: `query/v1/suiteql?limit=${limit}&offset=${offset}`,
       body: JSON.stringify({ q: query }),
-      overrides: { throwHttpErrors: false },
-    })
-  } catch (error) {
+    },
+    wait,
+  )
+  const { response, error } = tries.at(-1)
+  const failed = `Failed to execute SuiteQL query${afterTries(tries)}`
+  if (!response) {
     const message = describeRequestFailure(error)
     console.error('NetSuite SuiteQL Error:', message)
-    throw new Error(`Failed to execute SuiteQL query: ${message}`, { cause: error })
+    throw new Error(`${failed}: ${message}`, { cause: error })
   }
   if (response.statusCode >= 400) {
     console.error('NetSuite SuiteQL Error:', response.statusCode, JSON.stringify(response.data))
-    throw new Error(`Failed to execute SuiteQL query: ${describeNetsuiteError(response)}`)
+    throw new Error(`${failed}: ${describeNetsuiteError(response)}`)
   }
   if (!Array.isArray(response.data?.items)) {
     console.error('NetSuite SuiteQL Error:', response.statusCode, JSON.stringify(response.data))
