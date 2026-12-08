@@ -44,8 +44,9 @@ const handleTimeout = (start, count, timeout, timeoutRecords) => {
 
 /**
  * Send a request to NetSuite
- * @deprecated Use `netsuiteRequest`, which retries temporary failures and keeps NetSuite's error details. After a
- *   create, it returns the new record's URL in `headers.location` rather than fetching the record.
+ * @deprecated Use `netsuiteRequest`, which retries temporary failures and keeps NetSuite's error details. It returns
+ *   `{ error }` instead of throwing, so check `error` rather than relying on a `try`/`catch`. After a create, it
+ *   returns the new record's URL in `headers.location` rather than fetching the record.
  * @param {Options} options - Request options
  * @param {Config} config - NetSuite configuration
  * @returns {Promise<import('netsuite-api-client').NetsuiteResponse>}
@@ -77,8 +78,9 @@ export async function request(options, config) {
 
 /**
  * Run a SuiteQL query to get a specific (single) NetSuite record.
- * @deprecated Use `netsuiteQuery`, which retries temporary failures and keeps NetSuite's error details, and check
- *   how many rows it returns.
+ * @deprecated Use `netsuiteQuery`, which retries temporary failures and keeps NetSuite's error details. It returns
+ *   `{ rows, hasMore }`, or `{ error }` instead of throwing. To get one record, pass `{ limit: 2 }` and check that
+ *   `rows` has exactly one row, as this function does.
  * @param {string} query - SuiteQL Query
  * @param {Config} config - NetSuite configuration
  * @returns {Promise<any>}
@@ -118,7 +120,9 @@ export async function queryRecord(query, config) {
  * @param {?Number} timeout - The timeout in seconds
  * @param {Number} timeoutRecords - The maximum number of records to return before timing out
  * @returns {Promise<Array>}
- * @deprecated Use `netsuiteQuery`, which retries temporary failures and keeps NetSuite's error details.
+ * @deprecated Use `netsuiteQuery`, which retries temporary failures and keeps NetSuite's error details. It returns
+ *   `{ rows, hasMore }`, or `{ error }` instead of throwing. It takes its limits in an options object,
+ *   `{ limit, timeoutSeconds }`, not as arguments, and has no default limit, where this function's is 1,000 rows.
  */
 export async function queryRecords(query, config, timeout = null, timeoutRecords = 1000) {
   const client = new NetsuiteApiClient(config)
