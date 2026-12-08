@@ -58,7 +58,13 @@ export type Try = {
 };
 export type NetsuiteRequestResult = {
     /**
-     * - The parsed response body, if there was one.
+     * - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+     * e.g. when it couldn't be reached.
+     */
+    status?: number;
+    /**
+     * - The parsed response body, if there was one, e.g. a record, or a list of them with
+     * `hasMore`.
      */
     data?: any;
     /**
@@ -71,27 +77,51 @@ export type NetsuiteRequestResult = {
      */
     error?: string;
 };
+export type NetsuiteQueryResult = {
+    /**
+     * - The rows, unless the query failed. Each keeps NetSuite's `links` field.
+     */
+    rows?: any[];
+    /**
+     * - Whether NetSuite has more rows than those returned: because of `limit`,
+     * `timeoutSeconds`, or NetSuite's own limit of 100,000 rows to a query.
+     */
+    hasMore?: boolean;
+    /**
+     * - Set (instead of `rows` and `hasMore`) if the query failed, even if some pages of rows
+     * had been fetched.
+     */
+    error?: string;
+    /**
+     * - With `error`, the HTTP status of NetSuite's response, if it sent one.
+     */
+    status?: number;
+};
 /**
- * Run a SuiteQL query, fetching page after page until NetSuite has no more rows, or a limit is reached. Throws if the
- * query fails, since a caller can't carry on without its rows. Unlike `queryRecords`, the error keeps NetSuite's
- * details, and the query is sent as it is. Like `netsuiteRequest`, it tries a page again after a temporary failure.
+ * Run a SuiteQL query, returning a failure as `{ error }` instead of throwing. It fetches page after page until it has
+ * every row, or `limit` rows, or `timeoutSeconds` has passed: `hasMore` says whether NetSuite has rows it didn't
+ * return. Unlike `queryRecords`, a failure keeps NetSuite's details, and the query is sent as it is. Like
+ * `netsuiteRequest`, it tries a page again after a temporary failure.
+ *
+ * To work through more rows than one call should fetch (or than NetSuite's limit of 100,000 to a query), page by key:
+ * e.g. `WHERE id > <the last row's id> ORDER BY id`, with a `limit`, until `hasMore` is false.
  *
  * @param {string} query - E.g. `SELECT id FROM customer WHERE isinactive = 'F'`. Use `sqlString` for values in it.
  * @param {Config} netsuiteConfig
  * @param {object} [options]
- * @param {number} [options.maxRecords] - The most rows to return (default 10,000).
+ * @param {number} [options.limit] - The most rows to return (default: all of them).
  * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
  *   fetched.
  * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [options.createClient]
  * @param {(ms: number) => Promise<unknown>} [options.wait] - Waits before a retry (for tests).
- * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
+ * @returns {Promise<NetsuiteQueryResult>}
  */
-export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecords, timeoutSeconds, createClient, wait }?: {
-    maxRecords?: number;
+export function netsuiteQuery(query: string, netsuiteConfig: Config, { limit, timeoutSeconds, createClient, wait }?: {
+    limit?: number;
     timeoutSeconds?: number;
     createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">;
     wait?: (ms: number) => Promise<unknown>;
-}): Promise<any[]>;
+}): Promise<NetsuiteQueryResult>;
 /**
  * One try at a request: NetSuite's response, or the error the client threw.
  *
@@ -99,10 +129,22 @@ export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecord
  */
 /**
  * @typedef {object} NetsuiteRequestResult
- * @property {any} [data] - The parsed response body, if there was one.
+ * @property {number} [status] - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+ *   e.g. when it couldn't be reached.
+ * @property {any} [data] - The parsed response body, if there was one, e.g. a record, or a list of them with
+ *   `hasMore`.
  * @property {Record<string, any>} [headers] - The response headers, e.g. `location` after a create.
  * @property {string} [error] - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,
  *   to tell whether it succeeded: `data` is `null` after a create.
+ */
+/**
+ * @typedef {object} NetsuiteQueryResult
+ * @property {any[]} [rows] - The rows, unless the query failed. Each keeps NetSuite's `links` field.
+ * @property {boolean} [hasMore] - Whether NetSuite has more rows than those returned: because of `limit`,
+ *   `timeoutSeconds`, or NetSuite's own limit of 100,000 rows to a query.
+ * @property {string} [error] - Set (instead of `rows` and `hasMore`) if the query failed, even if some pages of rows
+ *   had been fetched.
+ * @property {number} [status] - With `error`, the HTTP status of NetSuite's response, if it sent one.
  */
 /**
  * Send a request to the NetSuite REST API, returning a failure as `{ error }` instead of throwing. Unlike `request`,
