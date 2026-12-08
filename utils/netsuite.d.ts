@@ -26,8 +26,8 @@ export function request(options: Options, config: Config): Promise<import("netsu
 /**
  * Run a SuiteQL query to get a specific (single) NetSuite record.
  * @deprecated Use `netsuiteQuery`, which retries temporary failures and keeps NetSuite's error details. It returns
- *   `{ rows, hasMore }`, or `{ error }` instead of throwing. To get one record, pass `{ limit: 2 }` and check that
- *   `rows` has exactly one row, as this function does.
+ *   `{ rows, hasMore }`, or `{ error }` instead of throwing. This function fails when the query matches more than one
+ *   record. To check for that, pass `{ limit: 2 }`: two rows back means the query matched more than one.
  * @param {string} query - SuiteQL Query
  * @param {Config} config - NetSuite configuration
  * @returns {Promise<any>}
