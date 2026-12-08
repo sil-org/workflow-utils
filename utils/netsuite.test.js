@@ -145,3 +145,334 @@ describe('suiteqlString', () => {
     assert.equal(netsuite.sqlString(true), "'true'")
   })
 })
+
+/** @import { NetsuiteOptions, NetsuiteRequestOptions } from 'netsuite-api-client' */
+
+/** @type {NetsuiteRequestOptions} */
+const options = { method: 'POST', path: '/record/v1/advIntercompanyJournalEntry', body: '{}' }
+
+/** @type {NetsuiteOptions} */
+const config = { consumer_key: '', consumer_secret_key: '', token: '', token_secret: '', realm: '' }
+
+describe('netsuite.netsuiteRequest', () => {
+  it('should return the response data and headers on success', async () => {
+    const location =
+      'https://example.suitetalk.api.netsuite.com/services/rest/record/v1/advIntercompanyJournalEntry/123'
+    const fakeClient = {
+      request: async () => ({ statusCode: 204, data: null, headers: { location } }),
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, { data: null, headers: { location } })
+  })
+
+  it("should log NetSuite's warning headers", async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const headers = { 'x-netsuite-propertyvalidation': 'Unknown field: memoo', 'x-netsuite-warning': 'Something' }
+    const fakeClient = {
+      request: async () => ({ statusCode: 204, data: null, headers }),
+    }
+
+    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(
+      warn.mock.calls.map((call) => call.arguments),
+      [
+        ['NetSuite x-netsuite-propertyvalidation:', 'Unknown field: memoo'],
+        ['NetSuite x-netsuite-warning:', 'Something'],
+      ],
+    )
+  })
+
+  it('should return an error, not throw, when the request fails', async () => {
+    const fakeClient = {
+      request: async () => {
+        throw new Error('Invalid account reference key 999.')
+      },
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, {
+      error: 'Failed to execute NetSuite request: Invalid account reference key 999.',
+    })
+  })
+
+  it("should show what was thrown when it isn't an Error", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const fakeClient = {
+      request: async () => {
+        throw { code: 'E_UNKNOWN' }
+      },
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, { error: "Failed to execute NetSuite request: { code: 'E_UNKNOWN' }" })
+  })
+
+  it("should say when NetSuite's response isn't JSON", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const fakeClient = {
+      request: async () => {
+        throw new SyntaxError("Unexpected token '<'")
+      },
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, {
+      error:
+        "Failed to execute NetSuite request: NetSuite's response wasn't JSON, e.g. an outage page" +
+        " (Unexpected token '<')",
+    })
+  })
+
+  it("should ask the client for error responses, so NetSuite's details aren't lost", async () => {
+    let sentOptions
+    const fakeClient = {
+      request: async (/** @type {any} */ requestOptions) => {
+        sentOptions = requestOptions
+        return { statusCode: 204, data: null, headers: {} }
+      },
+    }
+
+    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(sentOptions, { ...options, overrides: { throwHttpErrors: false } })
+  })
+
+  it("should log NetSuite's whole error response", async (t) => {
+    const logged = t.mock.method(console, 'error', () => {})
+    const data = { 'o:errorDetails': [{ detail: 'This record already exists.', 'o:errorCode': 'USER_ERROR' }] }
+    const fakeClient = {
+      request: async () => ({ statusCode: 400, data, headers: {} }),
+    }
+
+    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(logged.mock.calls[0].arguments, ['NetSuite API Error:', 400, JSON.stringify(data)])
+  })
+
+  it("should return NetSuite's error message and code", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const data = { 'o:errorDetails': [{ detail: 'This record already exists.', 'o:errorCode': 'USER_ERROR' }] }
+    const fakeClient = {
+      request: async () => ({ statusCode: 400, data, headers: {} }),
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, {
+      error: 'Failed to execute NetSuite request: HTTP 400: This record already exists. (USER_ERROR)',
+    })
+  })
+
+  it('should say which field an error is about, when NetSuite does', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const data = {
+      'o:errorDetails': [{ detail: 'Invalid value.', 'o:errorCode': 'INVALID_VALUE', 'o:errorPath': 'currency' }],
+    }
+    const fakeClient = {
+      request: async () => ({ statusCode: 400, data, headers: {} }),
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+
+    assert.deepEqual(result, {
+      error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
+    })
+  })
+})
+
+describe('netsuite.netsuiteQuery', () => {
+  /**
+   * A fake client whose request() returns `rows` a page at a time, as NetSuite's
+   * SuiteQL endpoint does, recording each request.
+   *
+   * @param {any[]} rows
+   */
+  const fakeQueryClient = (rows) => {
+    /** @type {{ options: NetsuiteRequestOptions, limit: number, offset: number }[]} */
+    const calls = []
+    return {
+      calls,
+      createClient: () => ({
+        request: async (/** @type {NetsuiteRequestOptions} */ requestOptions) => {
+          const params = new URL(requestOptions.path, 'https://example.com/').searchParams
+          const limit = Number(params.get('limit'))
+          const offset = Number(params.get('offset'))
+          calls.push({ options: requestOptions, limit, offset })
+          return /** @type {any} */ ({
+            statusCode: 200,
+            headers: {},
+            data: { items: rows.slice(offset, offset + limit), hasMore: offset + limit < rows.length },
+          })
+        },
+      }),
+    }
+  }
+
+  /** @param {number} count */
+  const makeRows = (count) => Array.from({ length: count }, (_, id) => ({ id }))
+
+  it('should fetch every page, with no warning', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { calls, createClient } = fakeQueryClient(makeRows(2500))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient })
+
+    assert.equal(rows.length, 2500)
+    assert.deepEqual(
+      calls.map(({ limit, offset }) => [limit, offset]),
+      [
+        [1000, 0],
+        [1000, 1000],
+        [1000, 2000],
+      ],
+    )
+    assert.equal(warn.mock.callCount(), 0)
+  })
+
+  it('should return at most maxRecords rows, warning that NetSuite has more', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { calls, createClient } = fakeQueryClient(makeRows(2500))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { maxRecords: 1500, createClient })
+
+    assert.equal(rows.length, 1500)
+    assert.equal(calls.length, 2)
+    assert.deepEqual(
+      warn.mock.calls.map((call) => call.arguments),
+      [['SuiteQL query stopped at its limit of 1500 row(s), leaving out the rest']],
+    )
+  })
+
+  it('should warn when the last page goes past maxRecords', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeQueryClient(makeRows(1800))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { maxRecords: 1500, createClient })
+
+    assert.equal(rows.length, 1500)
+    assert.equal(warn.mock.callCount(), 1)
+  })
+
+  it('should not warn when the rows are exactly maxRecords', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeQueryClient(makeRows(1000))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { maxRecords: 1000, createClient })
+
+    assert.equal(rows.length, 1000)
+    assert.equal(warn.mock.callCount(), 0)
+  })
+
+  it('should use smaller pages when maxRecords is under 1000', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { calls, createClient } = fakeQueryClient(makeRows(10))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { maxRecords: 1, createClient })
+
+    assert.deepEqual(rows, [{ id: 0 }])
+    assert.deepEqual(
+      calls.map(({ limit }) => limit),
+      [1],
+    )
+  })
+
+  it('should stop fetching pages after the timeout', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { calls, createClient } = fakeQueryClient(makeRows(2500))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { timeoutSeconds: 0, createClient })
+
+    assert.equal(rows.length, 1000)
+    assert.equal(calls.length, 1)
+  })
+
+  it("should not say it stopped after the timeout when it didn't need another page", async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeQueryClient(makeRows(10))
+
+    const rows = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { timeoutSeconds: 0, createClient })
+
+    assert.equal(rows.length, 10)
+    assert.equal(warn.mock.callCount(), 0)
+  })
+
+  it("should say when NetSuite's response isn't JSON", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const createClient = () => ({
+      request: async () => {
+        throw new SyntaxError("Unexpected token '<'")
+      },
+    })
+
+    await assert.rejects(netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient }), {
+      message:
+        "Failed to execute SuiteQL query: NetSuite's response wasn't JSON, e.g. an outage page" +
+        " (Unexpected token '<')",
+    })
+  })
+
+  it('should throw when the response has no rows', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const createClient = () => ({
+      request: async () => /** @type {any} */ ({ statusCode: 204, data: null, headers: {} }),
+    })
+
+    await assert.rejects(netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient }), {
+      message: 'Failed to execute SuiteQL query: HTTP 204, with no rows in the response',
+    })
+  })
+
+  it('should send the query as JSON, line breaks, tabs, quotes and all', async () => {
+    const { calls, createClient } = fakeQueryClient([])
+    const query = 'SELECT id\n\tFROM customer\r\nWHERE name = \'A "B"\''
+
+    await netsuite.netsuiteQuery(query, config, { createClient })
+
+    assert.deepEqual(calls[0].options, {
+      method: 'POST',
+      path: 'query/v1/suiteql?limit=1000&offset=0',
+      body: JSON.stringify({ q: query }),
+      overrides: { throwHttpErrors: false },
+    })
+  })
+
+  it("should throw with NetSuite's error details when the query fails", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const data = {
+      'o:errorDetails': [
+        { detail: 'Invalid search query.', 'o:errorCode': 'INVALID_PARAMETER' },
+        { detail: 'Unknown field: nope.', 'o:errorCode': 'INVALID_PARAMETER' },
+      ],
+    }
+    const createClient = () => ({
+      request: async () => /** @type {any} */ ({ statusCode: 400, data, headers: {} }),
+    })
+
+    await assert.rejects(netsuite.netsuiteQuery('SELECT nope FROM customer', config, { createClient }), {
+      message:
+        'Failed to execute SuiteQL query: HTTP 400: Invalid search query. (INVALID_PARAMETER)' +
+        ': Unknown field: nope. (INVALID_PARAMETER)',
+    })
+  })
+
+  it('should throw when the request fails', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const cause = new Error('socket hang up')
+    const createClient = () => ({
+      request: async () => {
+        throw cause
+      },
+    })
+
+    await assert.rejects(netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient }), {
+      message: 'Failed to execute SuiteQL query: socket hang up',
+      cause,
+    })
+  })
+})
