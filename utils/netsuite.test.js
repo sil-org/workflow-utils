@@ -199,7 +199,7 @@ describe('netsuite.netsuiteRequest', () => {
 
     const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
-    assert.deepEqual(result, { data: null, headers: { location } })
+    assert.deepEqual(result, { status: 204, data: null, headers: { location } })
   })
 
   it("should log NetSuite's warning headers", async (t) => {
@@ -303,6 +303,7 @@ describe('netsuite.netsuiteRequest', () => {
 
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: HTTP 400: This record already exists. (USER_ERROR)',
+      status: 400,
     })
   })
 
@@ -319,6 +320,7 @@ describe('netsuite.netsuiteRequest', () => {
 
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
+      status: 400,
     })
   })
 })
@@ -377,7 +379,7 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
 
     const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
 
-    assert.deepEqual(result, { error: 'Failed to execute NetSuite request after 4 tries: HTTP 503' })
+    assert.deepEqual(result, { error: 'Failed to execute NetSuite request after 4 tries: HTTP 503', status: 503 })
     assert.equal(sent.length, 4)
   })
 
@@ -429,7 +431,7 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
 
     const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
 
-    assert.deepEqual(result, { data: null, headers: { location } })
+    assert.deepEqual(result, { status: 204, data: null, headers: { location } })
     assert.equal(sent.length, 2)
   })
 
@@ -440,7 +442,7 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
 
     const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
 
-    assert.deepEqual(result, { data: null, headers: { location } })
+    assert.deepEqual(result, { status: 204, data: null, headers: { location } })
   })
 
   it('should find that record by its external ID', async (t) => {

@@ -58,6 +58,11 @@ export type Try = {
 };
 export type NetsuiteRequestResult = {
     /**
+     * - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+     * e.g. when it couldn't be reached.
+     */
+    status?: number;
+    /**
      * - The parsed response body, if there was one.
      */
     data?: any;
@@ -99,6 +104,8 @@ export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecord
  */
 /**
  * @typedef {object} NetsuiteRequestResult
+ * @property {number} [status] - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+ *   e.g. when it couldn't be reached.
  * @property {any} [data] - The parsed response body, if there was one.
  * @property {Record<string, any>} [headers] - The response headers, e.g. `location` after a create.
  * @property {string} [error] - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,

@@ -186,6 +186,8 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
 
 /**
  * @typedef {object} NetsuiteRequestResult
+ * @property {number} [status] - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+ *   e.g. when it couldn't be reached.
  * @property {any} [data] - The parsed response body, if there was one.
  * @property {Record<string, any>} [headers] - The response headers, e.g. `location` after a create.
  * @property {string} [error] - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,
@@ -226,7 +228,8 @@ const netsuiteRequest = async (
     const location = await findRecordByExternalId(client, options.path, externalId, wait)
     if (location) {
       console.warn(`NetSuite created the record on an earlier try that seemed to fail: ${location}`)
-      return { data: null, headers: { location } }
+      // As a create's own response would be.
+      return { status: 204, data: null, headers: { location } }
     }
   }
   return toRequestResult(tries)
@@ -281,10 +284,10 @@ const toRequestResult = (tries) => {
   }
   if (response.statusCode >= 400) {
     console.error('NetSuite API Error:', response.statusCode, JSON.stringify(response.data))
-    return { error: `${failed}: ${describeNetsuiteError(response)}` }
+    return { error: `${failed}: ${describeNetsuiteError(response)}`, status: response.statusCode }
   }
   logNetsuiteWarnings(response.headers)
-  return { data: response.data, headers: response.headers }
+  return { status: response.statusCode, data: response.data, headers: response.headers }
 }
 
 /**
