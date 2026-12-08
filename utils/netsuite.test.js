@@ -234,6 +234,19 @@ describe('netsuite.netsuiteRequest', () => {
     })
   })
 
+  it("should show what was thrown when it isn't an Error", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const fakeClient = {
+      request: async () => {
+        throw { code: 'E_UNKNOWN' }
+      },
+    }
+
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
+
+    assert.deepEqual(result, { error: "Failed to execute NetSuite request: { code: 'E_UNKNOWN' }" })
+  })
+
   it("should say when NetSuite's response isn't JSON", async (t) => {
     t.mock.method(console, 'error', () => {})
     const fakeClient = {

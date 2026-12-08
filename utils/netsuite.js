@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
+import { inspect } from 'node:util'
 import { NetsuiteApiClient } from 'netsuite-api-client'
 
 /**
@@ -474,7 +475,8 @@ const describeRequestFailure = (error) => {
   if (error instanceof SyntaxError) {
     return `NetSuite's response wasn't JSON, e.g. an outage page (${error.message})`
   }
-  return error instanceof Error ? error.message : String(error)
+  // inspect() shows what's in a thrown value that isn't an Error, which String() would make `[object Object]`.
+  return error instanceof Error ? error.message : inspect(error)
 }
 
 /**
