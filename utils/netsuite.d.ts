@@ -96,8 +96,11 @@ export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecord
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [createClient]
+ * @param {object} [requestOptions]
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [requestOptions.createClient]
  * @returns {Promise<NetsuiteRequestResult>}
  */
-export function netsuiteRequest(options: Options, netsuiteConfig: Config, createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">): Promise<NetsuiteRequestResult>;
+export function netsuiteRequest(options: Options, netsuiteConfig: Config, { createClient }?: {
+    createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">;
+}): Promise<NetsuiteRequestResult>;
 import { NetsuiteApiClient } from 'netsuite-api-client';

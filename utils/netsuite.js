@@ -169,10 +169,15 @@ const MAX_PAGE_SIZE = 1000
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [createClient]
+ * @param {object} [requestOptions]
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [requestOptions.createClient]
  * @returns {Promise<NetsuiteRequestResult>}
  */
-const netsuiteRequest = async (options, netsuiteConfig, createClient = (config) => new NetsuiteApiClient(config)) => {
+const netsuiteRequest = async (
+  options,
+  netsuiteConfig,
+  { createClient = (config) => new NetsuiteApiClient(config) } = {},
+) => {
   try {
     const client = createClient(netsuiteConfig)
     // Have the client return error responses instead of throwing: its error keeps only the first message, not

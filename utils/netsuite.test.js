@@ -162,7 +162,7 @@ describe('netsuite.netsuiteRequest', () => {
       request: async () => ({ statusCode: 204, data: null, headers: { location } }),
     }
 
-    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, { data: null, headers: { location } })
   })
@@ -174,7 +174,7 @@ describe('netsuite.netsuiteRequest', () => {
       request: async () => ({ statusCode: 204, data: null, headers }),
     }
 
-    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(
       warn.mock.calls.map((call) => call.arguments),
@@ -192,7 +192,7 @@ describe('netsuite.netsuiteRequest', () => {
       },
     }
 
-    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: Invalid account reference key 999.',
@@ -207,7 +207,7 @@ describe('netsuite.netsuiteRequest', () => {
       },
     }
 
-    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
       error:
@@ -225,7 +225,7 @@ describe('netsuite.netsuiteRequest', () => {
       },
     }
 
-    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(sentOptions, { ...options, overrides: { throwHttpErrors: false } })
   })
@@ -237,7 +237,7 @@ describe('netsuite.netsuiteRequest', () => {
       request: async () => ({ statusCode: 400, data, headers: {} }),
     }
 
-    await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(logged.mock.calls[0].arguments, ['NetSuite API Error:', 400, JSON.stringify(data)])
   })
@@ -249,7 +249,7 @@ describe('netsuite.netsuiteRequest', () => {
       request: async () => ({ statusCode: 400, data, headers: {} }),
     }
 
-    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: HTTP 400: This record already exists. (USER_ERROR)',
@@ -265,7 +265,7 @@ describe('netsuite.netsuiteRequest', () => {
       request: async () => ({ statusCode: 400, data, headers: {} }),
     }
 
-    const result = await netsuite.netsuiteRequest(options, config, () => fakeClient)
+    const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
       error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
