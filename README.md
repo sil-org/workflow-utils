@@ -17,6 +17,8 @@ The following categories of utilities are available under /utils:
   - updateMetricInGoogleSheet
 - `netsuite`: NetSuite REST & SuiteQL helpers, including functions to execute SuiteQL queries.
   - getRecordPath
+  - netsuiteQuery
+  - netsuiteRequest
   - queryRecord
   - queryRecords
   - request
