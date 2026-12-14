@@ -162,6 +162,9 @@ export function sqlString(value) {
 /** The most rows NetSuite returns in one page of a SuiteQL query. */
 const MAX_PAGE_SIZE = 1000
 
+/** The most rows NetSuite returns from one SuiteQL query, across all of its pages. */
+const MAX_QUERY_ROWS = 100000
+
 /** How long to wait before each retry after a temporary failure, so a request gets up to 4 tries in all. */
 const RETRY_DELAYS_MS = [1000, 2000, 4000]
 
@@ -191,10 +194,23 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
 
 /**
  * @typedef {object} NetsuiteRequestResult
- * @property {any} [data] - The parsed response body, if there was one.
+ * @property {number} [status] - The HTTP status of NetSuite's response, e.g. 404. Missing if NetSuite didn't send one,
+ *   e.g. when it couldn't be reached.
+ * @property {any} [data] - The parsed response body, if there was one, e.g. a record, or a list of them with
+ *   `hasMore`.
  * @property {Record<string, any>} [headers] - The response headers, e.g. `location` after a create.
  * @property {string} [error] - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,
  *   to tell whether it succeeded: `data` is `null` after a create.
+ */
+
+/**
+ * @typedef {object} NetsuiteQueryResult
+ * @property {any[]} [rows] - The rows, unless the query failed. Each keeps NetSuite's `links` field.
+ * @property {boolean} [hasMore] - Whether NetSuite has more rows than those returned: because of `limit`,
+ *   `timeoutSeconds`, or NetSuite's own limit of 100,000 rows to a query.
+ * @property {string} [error] - Set (instead of `rows` and `hasMore`) if the query failed, even if some pages of rows
+ *   had been fetched.
+ * @property {number} [status] - With `error`, the HTTP status of NetSuite's response, if it sent one.
  */
 
 /**
@@ -236,9 +252,9 @@ const netsuiteRequest = async (
   if (mayHaveBeenProcessed && lastStatus === 404 && options.method?.toUpperCase() === 'DELETE') {
     console.warn('NetSuite found no record to delete, so an earlier try that seemed to fail deleted it')
     // As a delete's own response would be.
-    return { data: null, headers: {} }
+    return { status: 204, data: null, headers: {} }
   }
-  const result = toRequestResult(tries)
+  const result = toResult(tries, 'the request')
   if (mayHaveBeenProcessed && lastStatus === 400 && externalId !== undefined) {
     return addLinkToExistingRecord(result, client, options.path, externalId, wait)
   }
@@ -317,25 +333,30 @@ const findRecordByExternalId = async (client, recordPath, externalId, wait) => {
 }
 
 /**
- * Turn the last try at a request into its result, logging a failure.
+ * Turn the last try at a request into its result, logging a failure. The error message tells NetSuite answering with
+ * an error (e.g. `NetSuite returned an error for the request: HTTP 400: ...`) from getting no answer it could read
+ * (e.g. `Sending the request to NetSuite failed: socket hang up`).
  *
  * @param {Try[]} tries
+ * @param {string} what - What was sent, for the error message, e.g. `the request`.
  * @returns {NetsuiteRequestResult}
  */
-const toRequestResult = (tries) => {
+const toResult = (tries, what) => {
   const { response, error } = tries.at(-1)
-  const failed = `Failed to execute NetSuite request${afterTries(tries)}`
   if (!response) {
     const message = describeRequestFailure(error)
     console.error('NetSuite API Error:', message)
-    return { error: `${failed}: ${message}` }
+    return { error: `Sending ${what} to NetSuite failed${afterTries(tries)}: ${message}` }
   }
   if (response.statusCode >= 400) {
     console.error('NetSuite API Error:', response.statusCode, JSON.stringify(response.data))
-    return { error: `${failed}: ${describeNetsuiteError(response)}` }
+    return {
+      error: `NetSuite returned an error for ${what}${afterTries(tries)}: ${describeNetsuiteError(response)}`,
+      status: response.statusCode,
+    }
   }
   logNetsuiteWarnings(response.headers)
-  return { data: response.data, headers: response.headers }
+  return { status: response.statusCode, data: response.data, headers: response.headers }
 }
 
 /**
@@ -430,53 +451,65 @@ const describeTry = ({ response, error }) =>
   response ? describeNetsuiteError(response) : describeRequestFailure(error)
 
 /**
- * Run a SuiteQL query, fetching page after page until NetSuite has no more rows, or a limit is reached. Throws if the
- * query fails, since a caller can't carry on without its rows. Unlike `queryRecords`, the error keeps NetSuite's
- * details, and the query is sent as it is. Like `netsuiteRequest`, it tries a page again after a temporary failure.
+ * Run a SuiteQL query, returning a failure as `{ error }` instead of throwing. It fetches page after page until it has
+ * every row, or `limit` rows, or `timeoutSeconds` has passed: `hasMore` says whether NetSuite has rows it didn't
+ * return. Unlike `queryRecords`, a failure keeps NetSuite's details, and the query is sent as it is. Like
+ * `netsuiteRequest`, it tries a page again after a temporary failure.
+ *
+ * To work through more rows than one call should fetch (or than NetSuite's limit of 100,000 to a query), page by key:
+ * e.g. `WHERE id > <the last row's id> ORDER BY id`, with a `limit`, until `hasMore` is false.
  *
  * @param {string} query - E.g. `SELECT id FROM customer WHERE isinactive = 'F'`. Use `sqlString` for values in it.
  * @param {Config} netsuiteConfig
  * @param {object} [options]
- * @param {number} [options.maxRecords] - The most rows to return (default 10,000).
+ * @param {number} [options.limit] - The most rows to return (default: all of them).
  * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
  *   fetched.
  * @param {(config: Config) => Client} [options.createClient]
  * @param {(ms: number) => Promise<unknown>} [options.wait] - Waits before a retry (for tests).
- * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
+ * @returns {Promise<NetsuiteQueryResult>}
  */
 const netsuiteQuery = async (
   query,
   netsuiteConfig,
-  { maxRecords = 10000, timeoutSeconds, createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
+  { limit, timeoutSeconds, createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
 ) => {
-  const pageSize = Math.min(MAX_PAGE_SIZE, maxRecords)
+  const maxRows = Math.min(limit ?? MAX_QUERY_ROWS, MAX_QUERY_ROWS)
+  const pageSize = Math.min(MAX_PAGE_SIZE, maxRows)
   const start = Date.now()
-  const client = createClient(netsuiteConfig)
+  const { client, error } = setUpClient(createClient, netsuiteConfig)
+  if (error) {
+    return { error }
+  }
 
   /** @type {any[]} */
   let rows = []
   let offset = 0
   let hasMore = true
-  while (hasMore && rows.length < maxRecords) {
+  while (hasMore && rows.length < maxRows) {
     // Checked only when another page is needed, so a query that finishes late isn't reported as stopped.
     if (offset > 0 && timeoutSeconds !== undefined && Date.now() - start >= timeoutSeconds * 1000) {
-      console.warn(`SuiteQL query stopped after ${timeoutSeconds}s with ${rows.length} row(s)`)
+      console.warn(`SuiteQL query stopped after ${timeoutSeconds}s with ${rows.length} row(s), leaving out the rest`)
       break
     }
     const page = await fetchSuiteqlPage(client, query, pageSize, offset, wait)
-    rows = rows.concat(page.items)
-    hasMore = page.hasMore
+    if (page.error) {
+      return page
+    }
+    rows = rows.concat(page.data.items)
+    hasMore = page.data.hasMore
     offset += pageSize
   }
-  // More rows than asked for: either NetSuite has more, or the last page went past the limit.
-  if (rows.length > maxRecords || (hasMore && rows.length >= maxRecords)) {
-    console.warn(`SuiteQL query stopped at its limit of ${maxRecords} row(s), leaving out the rest`)
+  // Not when the caller's own limit is what stopped it.
+  if ((limit === undefined || limit > MAX_QUERY_ROWS) && hasMore && rows.length >= MAX_QUERY_ROWS) {
+    console.warn(`SuiteQL query stopped at NetSuite's limit of ${MAX_QUERY_ROWS} rows, leaving out the rest`)
   }
-  return rows.slice(0, maxRecords)
+  // The last page can go past the limit.
+  return { rows: rows.slice(0, maxRows), hasMore: hasMore || rows.length > maxRows }
 }
 
 /**
- * Fetch one page of a SuiteQL query's rows. Throws if it fails, with NetSuite's error details.
+ * Fetch one page of a SuiteQL query's rows.
  *
  * Not the client's `query()`, which sends the query without escaping it, deletes its line breaks without leaving a
  * space, and throws with only the first error message.
@@ -486,7 +519,7 @@ const netsuiteQuery = async (
  * @param {number} limit
  * @param {number} offset
  * @param {(ms: number) => Promise<unknown>} wait
- * @returns {Promise<{ items: any[], hasMore: boolean }>}
+ * @returns {Promise<NetsuiteRequestResult>} With `data.items` and `data.hasMore`, unless it failed.
  */
 const fetchSuiteqlPage = async (client, query, limit, offset, wait) => {
   const tries = await sendWithRetries(
@@ -498,22 +531,16 @@ const fetchSuiteqlPage = async (client, query, limit, offset, wait) => {
     },
     wait,
   )
-  const { response, error } = tries.at(-1)
-  const failed = `Failed to execute SuiteQL query${afterTries(tries)}`
-  if (!response) {
-    const message = describeRequestFailure(error)
-    console.error('NetSuite SuiteQL Error:', message)
-    throw new Error(`${failed}: ${message}`, { cause: error })
+  const result = toResult(tries, 'the SuiteQL query')
+  // Not a query that found nothing, which has an empty list.
+  if (!result.error && !Array.isArray(result.data?.items)) {
+    console.error('NetSuite API Error:', result.status, JSON.stringify(result.data))
+    return {
+      error: `NetSuite's response to the SuiteQL query had no list of rows (HTTP ${result.status})`,
+      status: result.status,
+    }
   }
-  if (response.statusCode >= 400) {
-    console.error('NetSuite SuiteQL Error:', response.statusCode, JSON.stringify(response.data))
-    throw new Error(`${failed}: ${describeNetsuiteError(response)}`)
-  }
-  if (!Array.isArray(response.data?.items)) {
-    console.error('NetSuite SuiteQL Error:', response.statusCode, JSON.stringify(response.data))
-    throw new Error(`Failed to execute SuiteQL query: HTTP ${response.statusCode}, with no rows in the response`)
-  }
-  return response.data
+  return result
 }
 
 /**
@@ -538,7 +565,10 @@ const describeRequestFailure = (error) => {
  */
 const describeNetsuiteError = ({ statusCode, data }) => {
   let description = `HTTP ${statusCode}`
-  for (const detail of data?.['o:errorDetails'] ?? []) {
+  const details = data?.['o:errorDetails']
+  // Only details shaped as NetSuite sends them, so an odd error body can't make the helpers throw.
+  const validDetails = Array.isArray(details) ? details.filter((detail) => detail && typeof detail === 'object') : []
+  for (const detail of validDetails) {
     description += `: ${detail.detail} (${detail['o:errorCode']})`
     // Which field it's about, when NetSuite says.
     if (detail['o:errorPath']) {
