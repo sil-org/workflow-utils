@@ -49,3 +49,55 @@ export type Config = import("netsuite-api-client").NetsuiteOptions;
  * - Request options
  */
 export type Options = import("netsuite-api-client").NetsuiteRequestOptions;
+export type NetsuiteRequestResult = {
+    /**
+     * - The parsed response body, if there was one.
+     */
+    data?: any;
+    /**
+     * - The response headers, e.g. `location` after a create.
+     */
+    headers?: Record<string, any>;
+    /**
+     * - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,
+     * to tell whether it succeeded: `data` is `null` after a create.
+     */
+    error?: string;
+};
+/**
+ * Run a SuiteQL query, fetching page after page until NetSuite has no more rows, or a limit is reached. Throws if the
+ * query fails, since a caller can't carry on without its rows. Unlike `queryRecords`, the error keeps NetSuite's
+ * details, and the query is sent as it is.
+ *
+ * @param {string} query - E.g. `SELECT id FROM customer WHERE isinactive = 'F'`. Use `sqlString` for values in it.
+ * @param {Config} netsuiteConfig
+ * @param {object} [options]
+ * @param {number} [options.maxRecords] - The most rows to return (default 10,000).
+ * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
+ *   fetched.
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [options.createClient]
+ * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
+ */
+export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecords, timeoutSeconds, createClient }?: {
+    maxRecords?: number;
+    timeoutSeconds?: number;
+    createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">;
+}): Promise<any[]>;
+/**
+ * @typedef {object} NetsuiteRequestResult
+ * @property {any} [data] - The parsed response body, if there was one.
+ * @property {Record<string, any>} [headers] - The response headers, e.g. `location` after a create.
+ * @property {string} [error] - Set (instead of `data` and `headers`) if the request failed. Check this, not `data`,
+ *   to tell whether it succeeded: `data` is `null` after a create.
+ */
+/**
+ * Send one request to the NetSuite REST API, returning a failure as `{ error }` instead of throwing. Unlike `request`,
+ * a failure keeps NetSuite's error codes and the field each error is about.
+ *
+ * @param {Options} options
+ * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [createClient]
+ * @returns {Promise<NetsuiteRequestResult>}
+ */
+export function netsuiteRequest(options: Options, netsuiteConfig: Config, createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">): Promise<NetsuiteRequestResult>;
+import { NetsuiteApiClient } from 'netsuite-api-client';
