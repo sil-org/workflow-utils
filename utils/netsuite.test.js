@@ -280,6 +280,15 @@ describe('netsuite.netsuiteRequest', () => {
     assert.deepEqual(sent[0].overrides.retry, { limit: 0 })
   })
 
+  it("should keep the client's own retries off, and error responses returned, whatever the caller overrides", async () => {
+    const { sent, createClient } = fakeClientReturning(response(204))
+    const overrides = { retry: { limit: 2 }, throwHttpErrors: true, timeout: { request: 5000 } }
+
+    await netsuite.netsuiteRequest({ ...options, overrides }, config, { createClient })
+
+    assert.deepEqual(sent[0].overrides, { retry: { limit: 0 }, throwHttpErrors: false, timeout: { request: 5000 } })
+  })
+
   it("should log NetSuite's whole error response", async (t) => {
     const logged = t.mock.method(console, 'error', () => {})
     const data = { 'o:errorDetails': [{ detail: 'This record already exists.', 'o:errorCode': 'USER_ERROR' }] }

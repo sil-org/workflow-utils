@@ -343,13 +343,14 @@ const sendOnce = async (client, options) => {
     const response = await client.request({
       ...options,
       overrides: {
+        // After the caller's overrides, so these two always apply.
+        ...options.overrides,
         // Return error responses instead of throwing: the client's error keeps only the first message, not
         // NetSuite's error codes and paths.
         throwHttpErrors: false,
         // got's own retries would resend the same OAuth signature, which NetSuite accepts only once. A new call
         // to client.request() signs the request anew.
         retry: { limit: 0 },
-        ...options.overrides,
       },
     })
     return { response }
