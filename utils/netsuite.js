@@ -472,7 +472,10 @@ const netsuiteQuery = async (
   const maxRows = Math.min(limit ?? MAX_QUERY_ROWS, MAX_QUERY_ROWS)
   const pageSize = Math.min(MAX_PAGE_SIZE, maxRows)
   const start = Date.now()
-  const client = createClient(netsuiteConfig)
+  const { client, error } = setUpClient(createClient, netsuiteConfig)
+  if (error) {
+    return { error }
+  }
 
   /** @type {any[]} */
   let rows = []

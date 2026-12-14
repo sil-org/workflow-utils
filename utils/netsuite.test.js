@@ -768,6 +768,15 @@ describe('netsuite.netsuiteQuery', () => {
     assert.deepEqual(result, { error: 'Sending the SuiteQL query to NetSuite failed: socket hang up' })
   })
 
+  it("should return an error, not throw, when the client can't be set up", async (t) => {
+    t.mock.method(console, 'error', () => {})
+
+    // The real client, which can't read a config that is missing, e.g. from a secret that isn't set.
+    const result = await netsuite.netsuiteQuery('SELECT id FROM customer', /** @type {any} */ (undefined))
+
+    assert.match(result.error, /^Failed to set up the NetSuite client: /)
+  })
+
   it("should say when NetSuite's response isn't JSON", async (t) => {
     t.mock.method(console, 'warn', () => {})
     t.mock.method(console, 'error', () => {})
