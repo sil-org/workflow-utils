@@ -214,7 +214,10 @@ const netsuiteRequest = async (
   netsuiteConfig,
   { createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
 ) => {
-  const client = createClient(netsuiteConfig)
+  const { client, error } = setUpClient(createClient, netsuiteConfig)
+  if (error) {
+    return { error }
+  }
   const isCreate = options.method?.toUpperCase() === 'POST' && RECORD_CREATE_PATH.test(options.path ?? '')
   const externalId = isCreate ? externalIdOf(options.body) : undefined
   // Other POSTs could create something twice, e.g. a create with no external ID.
@@ -231,6 +234,23 @@ const netsuiteRequest = async (
     }
   }
   return result
+}
+
+/**
+ * Create the NetSuite client, returning a failure, e.g. a missing config, as `{ error }` instead of throwing.
+ *
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} createClient
+ * @param {Config} netsuiteConfig
+ * @returns {{ client: Pick<NetsuiteApiClient, 'request'>, error?: undefined } | { client?: undefined, error: string }}
+ */
+const setUpClient = (createClient, netsuiteConfig) => {
+  try {
+    return { client: createClient(netsuiteConfig) }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : inspect(error)
+    console.error('NetSuite API Error:', message)
+    return { error: `Failed to set up the NetSuite client: ${message}` }
+  }
 }
 
 /**

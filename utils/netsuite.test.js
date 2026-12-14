@@ -321,6 +321,15 @@ describe('netsuite.netsuiteRequest', () => {
       error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
     })
   })
+
+  it("should return an error, not throw, when the client can't be set up", async (t) => {
+    t.mock.method(console, 'error', () => {})
+
+    // The real client, which can't read a config that is missing, e.g. from a secret that isn't set.
+    const result = await netsuite.netsuiteRequest(options, /** @type {any} */ (undefined))
+
+    assert.match(result.error, /^Failed to set up the NetSuite client: /)
+  })
 })
 
 describe('netsuite.netsuiteRequest, after a temporary failure', () => {
