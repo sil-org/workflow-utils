@@ -255,7 +255,7 @@ const netsuiteRequest = async (
       return { status: 204, data: null, headers: { location } }
     }
   }
-  return toResult(tries, 'Failed to execute NetSuite request')
+  return toResult(tries, 'the request')
 }
 
 /**
@@ -292,23 +292,27 @@ const findRecordByExternalId = async (client, recordPath, externalId, wait) => {
 }
 
 /**
- * Turn the last try at a request into its result, logging a failure.
+ * Turn the last try at a request into its result, logging a failure. The error message tells NetSuite answering with
+ * an error (e.g. `NetSuite returned an error for the request: HTTP 400: ...`) from getting no answer it could read
+ * (e.g. `Sending the request to NetSuite failed: socket hang up`).
  *
  * @param {Try[]} tries
- * @param {string} failurePrefix - Starts the error message, e.g. `Failed to execute NetSuite request`.
+ * @param {string} what - What was sent, for the error message, e.g. `the request`.
  * @returns {NetsuiteRequestResult}
  */
-const toResult = (tries, failurePrefix) => {
+const toResult = (tries, what) => {
   const { response, error } = tries.at(-1)
-  const failed = `${failurePrefix}${afterTries(tries)}`
   if (!response) {
     const message = describeRequestFailure(error)
     console.error('NetSuite API Error:', message)
-    return { error: `${failed}: ${message}` }
+    return { error: `Sending ${what} to NetSuite failed${afterTries(tries)}: ${message}` }
   }
   if (response.statusCode >= 400) {
     console.error('NetSuite API Error:', response.statusCode, JSON.stringify(response.data))
-    return { error: `${failed}: ${describeNetsuiteError(response)}`, status: response.statusCode }
+    return {
+      error: `NetSuite returned an error for ${what}${afterTries(tries)}: ${describeNetsuiteError(response)}`,
+      status: response.statusCode,
+    }
   }
   logNetsuiteWarnings(response.headers)
   return { status: response.statusCode, data: response.data, headers: response.headers }
@@ -482,11 +486,12 @@ const fetchSuiteqlPage = async (client, query, limit, offset, wait) => {
     },
     wait,
   )
-  const result = toResult(tries, 'Failed to execute SuiteQL query')
+  const result = toResult(tries, 'the SuiteQL query')
+  // Not a query that found nothing, which has an empty list.
   if (!result.error && !Array.isArray(result.data?.items)) {
     console.error('NetSuite API Error:', result.status, JSON.stringify(result.data))
     return {
-      error: `Failed to execute SuiteQL query: HTTP ${result.status}, with no rows in the response`,
+      error: `NetSuite's response to the SuiteQL query had no list of rows (HTTP ${result.status})`,
       status: result.status,
     }
   }
@@ -515,7 +520,10 @@ const describeRequestFailure = (error) => {
  */
 const describeNetsuiteError = ({ statusCode, data }) => {
   let description = `HTTP ${statusCode}`
-  for (const detail of data?.['o:errorDetails'] ?? []) {
+  const details = data?.['o:errorDetails']
+  // Only details shaped as NetSuite sends them, so an odd error body can't make the helpers throw.
+  const validDetails = Array.isArray(details) ? details.filter((detail) => detail && typeof detail === 'object') : []
+  for (const detail of validDetails) {
     description += `: ${detail.detail} (${detail['o:errorCode']})`
     // Which field it's about, when NetSuite says.
     if (detail['o:errorPath']) {

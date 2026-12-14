@@ -230,7 +230,7 @@ describe('netsuite.netsuiteRequest', () => {
     const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
-      error: 'Failed to execute NetSuite request: Invalid account reference key 999.',
+      error: 'Sending the request to NetSuite failed: Invalid account reference key 999.',
     })
   })
 
@@ -244,7 +244,7 @@ describe('netsuite.netsuiteRequest', () => {
 
     const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
-    assert.deepEqual(result, { error: "Failed to execute NetSuite request: { code: 'E_UNKNOWN' }" })
+    assert.deepEqual(result, { error: "Sending the request to NetSuite failed: { code: 'E_UNKNOWN' }" })
   })
 
   it("should say when NetSuite's response isn't JSON", async (t) => {
@@ -259,7 +259,7 @@ describe('netsuite.netsuiteRequest', () => {
 
     assert.deepEqual(result, {
       error:
-        "Failed to execute NetSuite request: NetSuite's response wasn't JSON, e.g. an outage page" +
+        "Sending the request to NetSuite failed: NetSuite's response wasn't JSON, e.g. an outage page" +
         " (Unexpected token '<')",
     })
   })
@@ -302,7 +302,7 @@ describe('netsuite.netsuiteRequest', () => {
     const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
-      error: 'Failed to execute NetSuite request: HTTP 400: This record already exists. (USER_ERROR)',
+      error: 'NetSuite returned an error for the request: HTTP 400: This record already exists. (USER_ERROR)',
       status: 400,
     })
   })
@@ -319,9 +319,28 @@ describe('netsuite.netsuiteRequest', () => {
     const result = await netsuite.netsuiteRequest(options, config, { createClient: () => fakeClient })
 
     assert.deepEqual(result, {
-      error: 'Failed to execute NetSuite request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
+      error: 'NetSuite returned an error for the request: HTTP 400: Invalid value. (INVALID_VALUE) at currency',
       status: 400,
     })
+  })
+
+  it('should skip error details that are missing', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const data = { 'o:errorDetails': [null, { detail: 'Invalid value.', 'o:errorCode': 'INVALID_VALUE' }] }
+    const { createClient } = fakeClientReturning(response(400, data))
+
+    const result = await netsuite.netsuiteRequest(options, config, { createClient })
+
+    assert.equal(result.error, 'NetSuite returned an error for the request: HTTP 400: Invalid value. (INVALID_VALUE)')
+  })
+
+  it("should not throw when NetSuite's error details aren't a list", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(400, { 'o:errorDetails': 'Something went wrong' }))
+
+    const result = await netsuite.netsuiteRequest(options, config, { createClient })
+
+    assert.equal(result.error, 'NetSuite returned an error for the request: HTTP 400')
   })
 })
 
@@ -379,7 +398,10 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
 
     const result = await netsuite.netsuiteRequest(lookup, config, { createClient, wait: noWait })
 
-    assert.deepEqual(result, { error: 'Failed to execute NetSuite request after 4 tries: HTTP 503', status: 503 })
+    assert.deepEqual(result, {
+      error: 'NetSuite returned an error for the request after 4 tries: HTTP 503',
+      status: 503,
+    })
     assert.equal(sent.length, 4)
   })
 
@@ -675,7 +697,7 @@ describe('netsuite.netsuiteQuery', () => {
 
     assert.deepEqual(result, {
       error:
-        'Failed to execute SuiteQL query: HTTP 400: Invalid search query. (INVALID_PARAMETER)' +
+        'NetSuite returned an error for the SuiteQL query: HTTP 400: Invalid search query. (INVALID_PARAMETER)' +
         ': Unknown field: nope. (INVALID_PARAMETER)',
       status: 400,
     })
@@ -687,7 +709,7 @@ describe('netsuite.netsuiteQuery', () => {
 
     const result = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient })
 
-    assert.deepEqual(result, { error: 'Failed to execute SuiteQL query: HTTP 400', status: 400 })
+    assert.deepEqual(result, { error: 'NetSuite returned an error for the SuiteQL query: HTTP 400', status: 400 })
   })
 
   it('should return an error, not throw, when the request fails', async (t) => {
@@ -696,7 +718,7 @@ describe('netsuite.netsuiteQuery', () => {
 
     const result = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient })
 
-    assert.deepEqual(result, { error: 'Failed to execute SuiteQL query: socket hang up' })
+    assert.deepEqual(result, { error: 'Sending the SuiteQL query to NetSuite failed: socket hang up' })
   })
 
   it("should say when NetSuite's response isn't JSON", async (t) => {
@@ -709,19 +731,19 @@ describe('netsuite.netsuiteQuery', () => {
 
     assert.deepEqual(result, {
       error:
-        "Failed to execute SuiteQL query after 4 tries: NetSuite's response wasn't JSON, e.g. an outage page" +
+        "Sending the SuiteQL query to NetSuite failed after 4 tries: NetSuite's response wasn't JSON, e.g. an outage page" +
         " (Unexpected token '<')",
     })
   })
 
-  it('should return an error when the response has no rows', async (t) => {
+  it('should return an error when the response has no list of rows', async (t) => {
     t.mock.method(console, 'error', () => {})
     const { createClient } = fakeClientReturning(response(204))
 
     const result = await netsuite.netsuiteQuery('SELECT id FROM customer', config, { createClient })
 
     assert.deepEqual(result, {
-      error: 'Failed to execute SuiteQL query: HTTP 204, with no rows in the response',
+      error: "NetSuite's response to the SuiteQL query had no list of rows (HTTP 204)",
       status: 204,
     })
   })
