@@ -19,9 +19,9 @@ The following categories of utilities are available under /utils:
   - getRecordPath
   - netsuiteQuery
   - netsuiteRequest
-  - queryRecord
-  - queryRecords
-  - request
+  - queryRecord (deprecated: use netsuiteQuery)
+  - queryRecords (deprecated: use netsuiteQuery)
+  - request (deprecated: use netsuiteRequest)
   - sqlString
 - `sftp`: SFTP file operations, including a function to move a file by its path to a new destination on an SFTP host.
   - renameSftpFile
