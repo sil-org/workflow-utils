@@ -164,7 +164,7 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000]
 const MAX_RETRY_AFTER_MS = 30000
 
 /** The error codes of a request that couldn't reach NetSuite or lost its connection: those got retries by default. */
-const NETWORK_ERROR_CODES = [
+const NETWORK_ERROR_CODES = new Set([
   'ETIMEDOUT',
   'ECONNRESET',
   'EADDRINUSE',
@@ -173,7 +173,7 @@ const NETWORK_ERROR_CODES = [
   'ENOTFOUND',
   'ENETUNREACH',
   'EAI_AGAIN',
-]
+])
 
 /** A path that creates a record, e.g. `/record/v1/customer`, which a record's external ID can be added to. */
 const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
@@ -394,7 +394,7 @@ const isTemporaryFailure = ({ response, error }) => {
     return response.statusCode === 429 || response.statusCode >= 500
   }
   // An outage page isn't JSON, so the client fails to parse it.
-  return error instanceof SyntaxError || NETWORK_ERROR_CODES.includes(error?.code)
+  return error instanceof SyntaxError || NETWORK_ERROR_CODES.has(error?.code)
 }
 
 /**
