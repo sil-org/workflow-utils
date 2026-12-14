@@ -176,7 +176,7 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000]
 const MAX_RETRY_AFTER_MS = 30000
 
 /** The error codes of a request that couldn't reach NetSuite or lost its connection: those got retries by default. */
-const NETWORK_ERROR_CODES = [
+const NETWORK_ERROR_CODES = new Set([
   'ETIMEDOUT',
   'ECONNRESET',
   'EADDRINUSE',
@@ -185,7 +185,7 @@ const NETWORK_ERROR_CODES = [
   'ENOTFOUND',
   'ENETUNREACH',
   'EAI_AGAIN',
-]
+])
 
 /** A path that creates a record, e.g. `/record/v1/customer`, which a record's external ID can be added to. */
 const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
@@ -223,8 +223,10 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
  *
  * After a temporary failure (a 429 or 5xx response, a lost connection, or an outage page), it tries again, up to 4
  * tries in all. It retries a create (a POST to a record type) only if the record has an `externalId`, as NetSuite
- * won't create a second record with the same one. If a create's first try made the record though it seemed to fail,
- * the retry fails as a duplicate, so it then finds the record by its external ID and returns it as created.
+ * won't create a second record with the same one. If a retried create fails as a duplicate, an earlier try that
+ * seemed to fail may have made the record, or the record may have existed already: nothing here can tell which, so
+ * it stays an error, with a link to the record to check. If a retried delete finds no record, an earlier try deleted
+ * it, so that's a success.
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
@@ -238,7 +240,10 @@ const netsuiteRequest = async (
   netsuiteConfig,
   { createClient = (config) => new NetsuiteApiClient(config), wait = sleep } = {},
 ) => {
-  const client = createClient(netsuiteConfig)
+  const { client, error } = setUpClient(createClient, netsuiteConfig)
+  if (error) {
+    return { error }
+  }
   const isCreate = options.method?.toUpperCase() === 'POST' && RECORD_CREATE_PATH.test(options.path ?? '')
   const externalId = isCreate ? externalIdOf(options.body) : undefined
   // Other POSTs could create something twice, e.g. a create with no external ID.
@@ -246,16 +251,56 @@ const netsuiteRequest = async (
   const tries = canRetry ? await sendWithRetries(client, options, wait) : [await sendOnce(client, options)]
 
   // A 429 means NetSuite didn't process the request, but after any other failure it may have.
-  const mayHaveCreated = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
-  if (externalId !== undefined && mayHaveCreated && tries.at(-1).response?.statusCode === 400) {
-    const location = await findRecordByExternalId(client, options.path, externalId, wait)
-    if (location) {
-      console.warn(`NetSuite created the record on an earlier try that seemed to fail: ${location}`)
-      // As a create's own response would be.
-      return { status: 204, data: null, headers: { location } }
-    }
+  const mayHaveBeenProcessed = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
+  const lastStatus = tries.at(-1).response?.statusCode
+  if (mayHaveBeenProcessed && lastStatus === 404 && options.method?.toUpperCase() === 'DELETE') {
+    console.warn('NetSuite found no record to delete, so an earlier try that seemed to fail deleted it')
+    // As a delete's own response would be.
+    return { status: 204, data: null, headers: {} }
   }
-  return toResult(tries, 'the request')
+  const result = toResult(tries, 'the request')
+  if (mayHaveBeenProcessed && lastStatus === 400 && externalId !== undefined) {
+    return addLinkToExistingRecord(result, client, options.path, externalId, wait)
+  }
+  return result
+}
+
+/**
+ * Add a link to the record with this external ID, if there is one, to a create's error.
+ *
+ * @param {NetsuiteRequestResult} result
+ * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {string} recordPath - E.g. `/record/v1/customer`.
+ * @param {string} externalId
+ * @param {(ms: number) => Promise<unknown>} wait
+ * @returns {Promise<NetsuiteRequestResult>}
+ */
+const addLinkToExistingRecord = async (result, client, recordPath, externalId, wait) => {
+  const location = await findRecordByExternalId(client, recordPath, externalId, wait)
+  if (!location) {
+    return result
+  }
+  return {
+    ...result,
+    error: `${result.error}. An earlier try that seemed to fail may have created the record: ${location}`,
+  }
+}
+
+/**
+ * Create the NetSuite client, returning a failure, e.g. a missing config, as `{ error }` instead of throwing.
+ *
+ * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} createClient
+ * @param {Config} netsuiteConfig
+ * @returns {{ client: Pick<NetsuiteApiClient, 'request'>, error?: undefined } | { client?: undefined, error: string }}
+ */
+const setUpClient = (createClient, netsuiteConfig) => {
+  try {
+    return { client: createClient(netsuiteConfig) }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : inspect(error)
+    console.error('NetSuite API Error:', message)
+    return { error: `Failed to set up the NetSuite client: ${message}` }
+  }
 }
 
 /**
@@ -353,13 +398,14 @@ const sendOnce = async (client, options) => {
     const response = await client.request({
       ...options,
       overrides: {
+        // After the caller's overrides, so these two always apply.
+        ...options.overrides,
         // Return error responses instead of throwing: the client's error keeps only the first message, not
         // NetSuite's error codes and paths.
         throwHttpErrors: false,
         // got's own retries would resend the same OAuth signature, which NetSuite accepts only once. A new call
         // to client.request() signs the request anew.
         retry: { limit: 0 },
-        ...options.overrides,
       },
     })
     return { response }
@@ -378,7 +424,7 @@ const isTemporaryFailure = ({ response, error }) => {
     return response.statusCode === 429 || response.statusCode >= 500
   }
   // An outage page isn't JSON, so the client fails to parse it.
-  return error instanceof SyntaxError || NETWORK_ERROR_CODES.includes(error?.code)
+  return error instanceof SyntaxError || NETWORK_ERROR_CODES.has(error?.code)
 }
 
 /**
@@ -435,7 +481,10 @@ const netsuiteQuery = async (
   const maxRows = Math.min(limit ?? MAX_QUERY_ROWS, MAX_QUERY_ROWS)
   const pageSize = Math.min(MAX_PAGE_SIZE, maxRows)
   const start = Date.now()
-  const client = createClient(netsuiteConfig)
+  const { client, error } = setUpClient(createClient, netsuiteConfig)
+  if (error) {
+    return { error }
+  }
 
   /** @type {any[]} */
   let rows = []
