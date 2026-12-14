@@ -198,8 +198,9 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
  *
  * After a temporary failure (a 429 or 5xx response, a lost connection, or an outage page), it tries again, up to 4
  * tries in all. It retries a create (a POST to a record type) only if the record has an `externalId`, as NetSuite
- * won't create a second record with the same one. If a create's first try made the record though it seemed to fail,
- * the retry fails as a duplicate, so it then finds the record by its external ID and returns it as created.
+ * won't create a second record with the same one. If a retried create fails as a duplicate, an earlier try that
+ * seemed to fail may have made the record, or the record may have existed already: nothing here can tell which, so
+ * it stays an error, with a link to the record to check.
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
@@ -220,16 +221,16 @@ const netsuiteRequest = async (
   const canRetry = options.method?.toUpperCase() !== 'POST' || externalId !== undefined
   const tries = canRetry ? await sendWithRetries(client, options, wait) : [await sendOnce(client, options)]
 
+  const result = toRequestResult(tries)
   // A 429 means NetSuite didn't process the request, but after any other failure it may have.
-  const mayHaveCreated = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
-  if (externalId !== undefined && mayHaveCreated && tries.at(-1).response?.statusCode === 400) {
+  const mayHaveBeenProcessed = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
+  if (externalId !== undefined && mayHaveBeenProcessed && tries.at(-1).response?.statusCode === 400) {
     const location = await findRecordByExternalId(client, options.path, externalId, wait)
     if (location) {
-      console.warn(`NetSuite created the record on an earlier try that seemed to fail: ${location}`)
-      return { data: null, headers: { location } }
+      return { error: `${result.error}. An earlier try that seemed to fail may have created the record: ${location}` }
     }
   }
-  return toRequestResult(tries)
+  return result
 }
 
 /**

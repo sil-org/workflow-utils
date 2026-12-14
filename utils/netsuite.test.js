@@ -433,17 +433,21 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
     assert.equal(sent.length, 2)
   })
 
-  it('should return the record an earlier try created, when the retry fails as a duplicate', async (t) => {
+  it('should report a retried create that fails as a duplicate as an error, with a link to the record', async (t) => {
     t.mock.method(console, 'warn', () => {})
     t.mock.method(console, 'error', () => {})
     const { createClient } = fakeClientReturning(response(503), duplicate, existingRecord)
 
     const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
 
-    assert.deepEqual(result, { data: null, headers: { location } })
+    assert.deepEqual(result, {
+      error:
+        'Failed to execute NetSuite request after 2 tries: HTTP 400: Error while accessing a resource. This record' +
+        ` already exists. (USER_ERROR). An earlier try that seemed to fail may have created the record: ${location}`,
+    })
   })
 
-  it('should find that record by its external ID', async (t) => {
+  it('should find the record by its external ID, for the link', async (t) => {
     t.mock.method(console, 'warn', () => {})
     t.mock.method(console, 'error', () => {})
     const { sent, createClient } = fakeClientReturning(response(503), duplicate, existingRecord)
@@ -453,14 +457,14 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
     assert.deepEqual([sent[2].method, sent[2].path], ['GET', `${recordPath}/eid:T-1`])
   })
 
-  it('should report a duplicate as an error when only 429s came before it', async (t) => {
+  it("should not suggest an earlier try made the record when only 429s, which NetSuite didn't process, came before", async (t) => {
     t.mock.method(console, 'warn', () => {})
     t.mock.method(console, 'error', () => {})
     const { sent, createClient } = fakeClientReturning(response(429), duplicate)
 
     const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
 
-    assert.match(result.error, /This record already exists/)
+    assert.doesNotMatch(result.error, /may have created/)
     assert.equal(sent.length, 2)
   })
 
