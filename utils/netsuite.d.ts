@@ -7,6 +7,10 @@
  * @typedef {import('netsuite-api-client').NetsuiteRequestOptions} Options - Request options
  */
 /**
+ * The part of a NetSuite client that these helpers use: its `request` method. A test can pass a fake with only that.
+ * @typedef {{ request: NetsuiteApiClient['request'] }} Client
+ */
+/**
  * Gets the portion of the URL starting with '/record'. Used to obtain a GET query path from the "location" response
  * header on a NetSuite POST request.
  * @param {string | string[]} url
@@ -50,6 +54,12 @@ export type Config = import("netsuite-api-client").NetsuiteOptions;
  */
 export type Options = import("netsuite-api-client").NetsuiteRequestOptions;
 /**
+ * The part of a NetSuite client that these helpers use: its `request` method. A test can pass a fake with only that.
+ */
+export type Client = {
+    request: NetsuiteApiClient["request"];
+};
+/**
  * One try at a request: NetSuite's response, or the error the client threw.
  */
 export type Try = {
@@ -82,14 +92,14 @@ export type NetsuiteRequestResult = {
  * @param {number} [options.maxRecords] - The most rows to return (default 10,000).
  * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
  *   fetched.
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [options.createClient]
+ * @param {(config: Config) => Client} [options.createClient]
  * @param {(ms: number) => Promise<unknown>} [options.wait] - Waits before a retry (for tests).
  * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
  */
 export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecords, timeoutSeconds, createClient, wait }?: {
     maxRecords?: number;
     timeoutSeconds?: number;
-    createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">;
+    createClient?: (config: Config) => Client;
     wait?: (ms: number) => Promise<unknown>;
 }): Promise<any[]>;
 /**
@@ -118,12 +128,12 @@ export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecord
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
  * @param {object} [requestOptions]
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [requestOptions.createClient]
+ * @param {(config: Config) => Client} [requestOptions.createClient]
  * @param {(ms: number) => Promise<unknown>} [requestOptions.wait] - Waits before a retry (for tests).
  * @returns {Promise<NetsuiteRequestResult>}
  */
 export function netsuiteRequest(options: Options, netsuiteConfig: Config, { createClient, wait }?: {
-    createClient?: (config: Config) => Pick<NetsuiteApiClient, "request">;
+    createClient?: (config: Config) => Client;
     wait?: (ms: number) => Promise<unknown>;
 }): Promise<NetsuiteRequestResult>;
 import { NetsuiteApiClient } from 'netsuite-api-client';

@@ -13,6 +13,11 @@ import { NetsuiteApiClient } from 'netsuite-api-client'
  */
 
 /**
+ * The part of a NetSuite client that these helpers use: its `request` method. A test can pass a fake with only that.
+ * @typedef {{ request: NetsuiteApiClient['request'] }} Client
+ */
+
+/**
  * Gets the portion of the URL starting with '/record'. Used to obtain a GET query path from the "location" response
  * header on a NetSuite POST request.
  * @param {string | string[]} url
@@ -206,7 +211,7 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
  * @param {object} [requestOptions]
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [requestOptions.createClient]
+ * @param {(config: Config) => Client} [requestOptions.createClient]
  * @param {(ms: number) => Promise<unknown>} [requestOptions.wait] - Waits before a retry (for tests).
  * @returns {Promise<NetsuiteRequestResult>}
  */
@@ -244,7 +249,7 @@ const netsuiteRequest = async (
  * Add a link to the record with this external ID, if there is one, to a create's error.
  *
  * @param {NetsuiteRequestResult} result
- * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Client} client
  * @param {string} recordPath - E.g. `/record/v1/customer`.
  * @param {string} externalId
  * @param {(ms: number) => Promise<unknown>} wait
@@ -264,9 +269,9 @@ const addLinkToExistingRecord = async (result, client, recordPath, externalId, w
 /**
  * Create the NetSuite client, returning a failure, e.g. a missing config, as `{ error }` instead of throwing.
  *
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} createClient
+ * @param {(config: Config) => Client} createClient
  * @param {Config} netsuiteConfig
- * @returns {{ client: Pick<NetsuiteApiClient, 'request'>, error?: undefined } | { client?: undefined, error: string }}
+ * @returns {{ client: Client, error?: undefined } | { client?: undefined, error: string }}
  */
 const setUpClient = (createClient, netsuiteConfig) => {
   try {
@@ -295,7 +300,7 @@ const externalIdOf = (body) => {
 /**
  * Find a record by its external ID.
  *
- * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Client} client
  * @param {string} recordPath - E.g. `/record/v1/customer`.
  * @param {string} externalId
  * @param {(ms: number) => Promise<unknown>} wait
@@ -336,7 +341,7 @@ const toRequestResult = (tries) => {
 /**
  * Send a request, and try again after a temporary failure, up to 4 tries in all.
  *
- * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Client} client
  * @param {Options} options
  * @param {(ms: number) => Promise<unknown>} wait
  * @returns {Promise<Try[]>} Every try, in order.
@@ -359,7 +364,7 @@ const sendWithRetries = async (client, options, wait) => {
 /**
  * Send a request once.
  *
- * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Client} client
  * @param {Options} options
  * @returns {Promise<Try>}
  */
@@ -435,7 +440,7 @@ const describeTry = ({ response, error }) =>
  * @param {number} [options.maxRecords] - The most rows to return (default 10,000).
  * @param {number} [options.timeoutSeconds] - Stop fetching more pages after this many seconds, and return what was
  *   fetched.
- * @param {(config: Config) => Pick<NetsuiteApiClient, 'request'>} [options.createClient]
+ * @param {(config: Config) => Client} [options.createClient]
  * @param {(ms: number) => Promise<unknown>} [options.wait] - Waits before a retry (for tests).
  * @returns {Promise<any[]>} The rows. Each keeps NetSuite's `links` field.
  */
@@ -476,7 +481,7 @@ const netsuiteQuery = async (
  * Not the client's `query()`, which sends the query without escaping it, deletes its line breaks without leaving a
  * space, and throws with only the first error message.
  *
- * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {Client} client
  * @param {string} query
  * @param {number} limit
  * @param {number} offset
