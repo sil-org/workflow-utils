@@ -200,7 +200,8 @@ const RECORD_CREATE_PATH = /^\/?record\/v1\/[^/?]+$/
  * tries in all. It retries a create (a POST to a record type) only if the record has an `externalId`, as NetSuite
  * won't create a second record with the same one. If a retried create fails as a duplicate, an earlier try that
  * seemed to fail may have made the record, or the record may have existed already: nothing here can tell which, so
- * it stays an error, with a link to the record to check.
+ * it stays an error, with a link to the record to check. If a retried delete finds no record, an earlier try deleted
+ * it, so that's a success.
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
@@ -224,16 +225,40 @@ const netsuiteRequest = async (
   const canRetry = options.method?.toUpperCase() !== 'POST' || externalId !== undefined
   const tries = canRetry ? await sendWithRetries(client, options, wait) : [await sendOnce(client, options)]
 
-  const result = toRequestResult(tries)
   // A 429 means NetSuite didn't process the request, but after any other failure it may have.
   const mayHaveBeenProcessed = tries.slice(0, -1).some(({ response }) => response?.statusCode !== 429)
-  if (externalId !== undefined && mayHaveBeenProcessed && tries.at(-1).response?.statusCode === 400) {
-    const location = await findRecordByExternalId(client, options.path, externalId, wait)
-    if (location) {
-      return { error: `${result.error}. An earlier try that seemed to fail may have created the record: ${location}` }
-    }
+  const lastStatus = tries.at(-1).response?.statusCode
+  if (mayHaveBeenProcessed && lastStatus === 404 && options.method?.toUpperCase() === 'DELETE') {
+    console.warn('NetSuite found no record to delete, so an earlier try that seemed to fail deleted it')
+    // As a delete's own response would be.
+    return { data: null, headers: {} }
+  }
+  const result = toRequestResult(tries)
+  if (mayHaveBeenProcessed && lastStatus === 400 && externalId !== undefined) {
+    return addLinkToExistingRecord(result, client, options.path, externalId, wait)
   }
   return result
+}
+
+/**
+ * Add a link to the record with this external ID, if there is one, to a create's error.
+ *
+ * @param {NetsuiteRequestResult} result
+ * @param {Pick<NetsuiteApiClient, 'request'>} client
+ * @param {string} recordPath - E.g. `/record/v1/customer`.
+ * @param {string} externalId
+ * @param {(ms: number) => Promise<unknown>} wait
+ * @returns {Promise<NetsuiteRequestResult>}
+ */
+const addLinkToExistingRecord = async (result, client, recordPath, externalId, wait) => {
+  const location = await findRecordByExternalId(client, recordPath, externalId, wait)
+  if (!location) {
+    return result
+  }
+  return {
+    ...result,
+    error: `${result.error}. An earlier try that seemed to fail may have created the record: ${location}`,
+  }
 }
 
 /**

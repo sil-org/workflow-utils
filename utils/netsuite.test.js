@@ -348,6 +348,8 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
   const recordPath = '/record/v1/advIntercompanyJournalEntry'
   /** @type {NetsuiteRequestOptions} */
   const create = { method: 'POST', path: recordPath, body: JSON.stringify({ externalId: 'T-1' }) }
+  /** @type {NetsuiteRequestOptions} */
+  const deletion = { method: 'DELETE', path: `${recordPath}/123` }
 
   const duplicate = response(400, {
     'o:errorDetails': [
@@ -494,6 +496,25 @@ describe('netsuite.netsuiteRequest, after a temporary failure', () => {
     const result = await netsuite.netsuiteRequest(create, config, { createClient, wait: noWait })
 
     assert.match(result.error, /This record already exists/)
+  })
+
+  it('should report a retried delete that finds no record as deleted', async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    const { createClient } = fakeClientReturning(response(503), response(404))
+
+    const result = await netsuite.netsuiteRequest(deletion, config, { createClient, wait: noWait })
+
+    assert.deepEqual(result, { data: null, headers: {} })
+  })
+
+  it("should report a delete that finds no record as an error when only 429s, which NetSuite didn't process, came before", async (t) => {
+    t.mock.method(console, 'warn', () => {})
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(429), response(404))
+
+    const result = await netsuite.netsuiteRequest(deletion, config, { createClient, wait: noWait })
+
+    assert.equal(result.error, 'Failed to execute NetSuite request after 2 tries: HTTP 404')
   })
 })
 

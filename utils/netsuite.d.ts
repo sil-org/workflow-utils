@@ -112,7 +112,8 @@ export function netsuiteQuery(query: string, netsuiteConfig: Config, { maxRecord
  * tries in all. It retries a create (a POST to a record type) only if the record has an `externalId`, as NetSuite
  * won't create a second record with the same one. If a retried create fails as a duplicate, an earlier try that
  * seemed to fail may have made the record, or the record may have existed already: nothing here can tell which, so
- * it stays an error, with a link to the record to check.
+ * it stays an error, with a link to the record to check. If a retried delete finds no record, an earlier try deleted
+ * it, so that's a success.
  *
  * @param {Options} options
  * @param {Config} netsuiteConfig - Parsed once at startup, so a bad secret fails the run once instead of every request.
