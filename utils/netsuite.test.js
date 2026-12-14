@@ -323,6 +323,25 @@ describe('netsuite.netsuiteRequest', () => {
       status: 400,
     })
   })
+
+  it('should skip error details that are missing', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const data = { 'o:errorDetails': [null, { detail: 'Invalid value.', 'o:errorCode': 'INVALID_VALUE' }] }
+    const { createClient } = fakeClientReturning(response(400, data))
+
+    const result = await netsuite.netsuiteRequest(options, config, { createClient })
+
+    assert.equal(result.error, 'NetSuite returned an error for the request: HTTP 400: Invalid value. (INVALID_VALUE)')
+  })
+
+  it("should not throw when NetSuite's error details aren't a list", async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const { createClient } = fakeClientReturning(response(400, { 'o:errorDetails': 'Something went wrong' }))
+
+    const result = await netsuite.netsuiteRequest(options, config, { createClient })
+
+    assert.equal(result.error, 'NetSuite returned an error for the request: HTTP 400')
+  })
 })
 
 describe('netsuite.netsuiteRequest, after a temporary failure', () => {

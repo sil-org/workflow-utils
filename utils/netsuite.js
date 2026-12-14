@@ -511,7 +511,10 @@ const describeRequestFailure = (error) => {
  */
 const describeNetsuiteError = ({ statusCode, data }) => {
   let description = `HTTP ${statusCode}`
-  for (const detail of data?.['o:errorDetails'] ?? []) {
+  const details = data?.['o:errorDetails']
+  // Only details shaped as NetSuite sends them, so an odd error body can't make the helpers throw.
+  const validDetails = Array.isArray(details) ? details.filter((detail) => detail && typeof detail === 'object') : []
+  for (const detail of validDetails) {
     description += `: ${detail.detail} (${detail['o:errorCode']})`
     // Which field it's about, when NetSuite says.
     if (detail['o:errorPath']) {
